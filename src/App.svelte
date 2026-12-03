@@ -126,6 +126,17 @@
     });
   }
 
+  // Where the first income box's range ends: just before State Pension age, or
+  // the end of the plan when nobody gets one.
+  let preEnd = $derived(anySP ? household.incomePreSPEnd : household.drawdownAtEnd);
+  let preEndLabel = $derived.by(() => {
+    if (!anySP) return `by ${clean.assumptions.endAge}`;
+    const ages = [...new Set(spAges.filter((a) => a !== null))];
+    return ages.length === 1 ? `by ${ages[0] - 1}` : 'before State Pension';
+  });
+  /** Income really falls over the range (by more than £1/mo), not just rounding. */
+  const falls = (start: number, end: number) => end < start - 12;
+
   /** " · 14% effective tax" for a stat's subtitle, or nothing when there's no income. */
   function effRate(tax: number, gross: number): string {
     return gross > 0 ? ` · ${Math.round((tax / gross) * 100)}% effective` : '';
@@ -261,12 +272,18 @@
       <div class="stat">
         <div class="stat-label">{anySP ? 'Income before State Pension' : `Income from age ${clean.assumptions.accessAge}`}</div>
         <div class="stat-value">{fmtGbp(household.incomePreSP / 12)}<span class="stat-unit">/mo</span></div>
+        {#if falls(household.incomePreSP, preEnd)}
+          <div class="stat-fall">falling to {fmtGbp(preEnd / 12)}/mo {preEndLabel}</div>
+        {/if}
         <div class="stat-sub">{fmtGbp(household.incomePreSP)}/yr · drawdown after tax{advanced ? effRate(household.taxPreSP, household.grossPreSP) : ''}</div>
       </div>
       {#if anySP}
         <div class="stat stat-accent">
           <div class="stat-label">Income with State Pension</div>
           <div class="stat-value">{fmtGbp(household.incomePostSP / 12)}<span class="stat-unit">/mo</span></div>
+          {#if falls(household.incomePostSP, household.incomeAtEnd)}
+            <div class="stat-fall">falling to {fmtGbp(household.incomeAtEnd / 12)}/mo by {clean.assumptions.endAge}</div>
+          {/if}
           <div class="stat-sub">{fmtGbp(household.incomePostSP)}/yr · drawdown + State Pension after tax{advanced ? effRate(household.taxPostSP, household.grossPostSP) : ''}</div>
         </div>
       {/if}
@@ -647,6 +664,7 @@
   .stat-label { font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); margin-bottom: .4rem; }
   .stat-value { font-size: 1.7rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
   .stat-unit { font-size: .9rem; font-weight: 500; color: var(--text-muted); margin-left: .15rem; }
+  .stat-fall { font-size: .78rem; font-weight: 600; color: var(--warning-text); margin-top: .35rem; }
   .stat-sub { font-size: .74rem; color: var(--text-muted); margin-top: .4rem; }
 
   .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .85rem; }

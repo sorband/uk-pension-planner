@@ -83,6 +83,19 @@ describe('projectPerson', () => {
     expect(idle.points.at(-1)!.stage).toBe('drawdown');
   });
 
+  it('reports income at the end of each range', () => {
+    // 4% drawdown vs 2.44% real growth: the pot, and the drawdown, shrink each year.
+    const r = projectPerson(P, A, 2026);
+    const at = (age: number) => r.points.find((p) => p.age === age)!;
+    expect(r.incomePreSPEnd).toBeCloseTo(at(67).drawdown, 6);
+    expect(r.incomePreSPEnd).toBeLessThan(r.incomePreSP);
+    expect(r.incomeAtEnd).toBeCloseTo(at(95).totalIncome, 6);
+    expect(r.drawdownAtEnd).toBeCloseTo(at(95).drawdown, 6);
+    // State Pension at or before access: no pre-SP range, so the end is the start.
+    const early = projectPerson({ ...P, statePensionAge: 57 }, A, 2026);
+    expect(early.incomePreSPEnd).toBe(early.incomePreSP);
+  });
+
   it('applies a one-off crash at the shock age', () => {
     const base = projectPerson(P, A, 2026);
     const shocked = projectPerson(P, { ...A, shockPct: 0.3, shockAge: 57 }, 2026);

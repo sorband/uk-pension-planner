@@ -131,6 +131,15 @@ export interface PersonProjection {
   incomePreSP: number;
   /** Annual total income from State Pension age. */
   incomePostSP: number;
+  /**
+   * Drawdown income in the last year before State Pension age (equal to
+   * incomePreSP if there's no such year). A fixed % of a shrinking pot falls
+   * over the gap, so this is often well below incomePreSP.
+   */
+  incomePreSPEnd: number;
+  /** Total income and drawdown income in the plan's final year. */
+  incomeAtEnd: number;
+  drawdownAtEnd: number;
   /** The points those two incomes come from, for tax breakdowns. */
   pointPreSP?: ProjectionPoint;
   pointPostSP?: ProjectionPoint;
@@ -262,6 +271,12 @@ export function projectPerson(
     potAtStatePension: atSP?.pot ?? pot,
     incomePreSP: atAccess?.drawdown ?? 0,
     incomePostSP: atSP?.totalIncome ?? 0,
+    incomePreSPEnd:
+      points.find((pt) => pt.age === p.statePensionAge - 1 && pt.age >= a.accessAge)?.drawdown ??
+      atAccess?.drawdown ??
+      0,
+    incomeAtEnd: points[points.length - 1]?.totalIncome ?? 0,
+    drawdownAtEnd: points[points.length - 1]?.drawdown ?? 0,
     pointPreSP: atAccess,
     pointPostSP: atSP,
     lumpSum: points.reduce((s, pt) => s + pt.lumpSum, 0),
@@ -289,6 +304,9 @@ export interface Household {
   potAtStatePension: number;
   incomePreSP: number;
   incomePostSP: number;
+  incomePreSPEnd: number;
+  incomeAtEnd: number;
+  drawdownAtEnd: number;
   /** Tax and gross income behind incomePreSP / incomePostSP, for effective rates. */
   taxPreSP: number;
   grossPreSP: number;
@@ -337,6 +355,9 @@ export function projectHousehold(
     potAtStatePension: sum((p) => p.potAtStatePension),
     incomePreSP: sum((p) => p.incomePreSP),
     incomePostSP: sum((p) => p.incomePostSP),
+    incomePreSPEnd: sum((p) => p.incomePreSPEnd),
+    incomeAtEnd: sum((p) => p.incomeAtEnd),
+    drawdownAtEnd: sum((p) => p.drawdownAtEnd),
     // Pre-SP income is drawdown only, so its tax/gross exclude any State Pension.
     taxPreSP: sum((p) => (p.pointPreSP ? p.pointPreSP.grossDrawdown - p.pointPreSP.drawdown : 0)),
     grossPreSP: sum((p) => p.pointPreSP?.grossDrawdown ?? 0),

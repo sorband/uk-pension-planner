@@ -15,6 +15,7 @@
   --danger-text: #b91c1c;
   --warning: #f59e0b;
   --warn-soft: #f59e0b1a;
+  --warning-text: #b45309;
   --nav-bg: #0f172a;
   --nav-text: #e2e8f0;
   --nav-link: #94a3b8;
@@ -32,6 +33,7 @@
   --text-muted: #64748b;
   --primary-soft: #6366f122;
   --danger-text: #f87171;
+  --warning-text: #fbbf24;
   --nav-bg: #020617;
   color-scheme: dark;
 }
