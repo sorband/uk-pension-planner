@@ -57,7 +57,17 @@ export interface PersonInput {
   statePensionAge: number;
 }
 
+/**
+ * Life stage of one person's pot in a given year:
+ * - `contributing`: before access age, still paying in
+ * - `coasting`: before access age, no longer paying in (growth only)
+ * - `drawdown`: drawing from the pot, no State Pension yet (or none at all)
+ * - `drawdownSP`: drawing from the pot and receiving the State Pension
+ */
+export type Stage = 'contributing' | 'coasting' | 'drawdown' | 'drawdownSP';
+
 export interface ProjectionPoint {
+  stage: Stage;
   /** Years from now (0 = today). */
   t: number;
   /** Person's age at this point. */
@@ -123,8 +133,17 @@ export function projectPerson(
     const grossDrawdown = inDrawdown ? pot * a.drawdown : 0;
     const drawdown = grossDrawdown * (1 - a.tax); // net of tax — what's actually received
     const statePension = age >= p.statePensionAge ? p.statePensionAnnual : 0;
+    const contributing = age < p.retirementAge && p.monthlyContribution > 0;
+    const stage: Stage = inDrawdown
+      ? statePension > 0
+        ? 'drawdownSP'
+        : 'drawdown'
+      : contributing
+        ? 'contributing'
+        : 'coasting';
 
     points.push({
+      stage,
       t,
       age,
       year: thisYear + t,
@@ -137,7 +156,7 @@ export function projectPerson(
     if (!inDrawdown) {
       // Accumulation: 12 months of compound growth. Contributions only continue
       // while the person is still working (before their retirement age).
-      const contribution = age < p.retirementAge ? p.monthlyContribution : 0;
+      const contribution = contributing ? p.monthlyContribution : 0;
       for (let m = 0; m < 12; m++) {
         pot = pot * (1 + monthlyReal) + contribution;
       }

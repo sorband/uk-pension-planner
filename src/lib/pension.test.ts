@@ -63,6 +63,19 @@ describe('projectPerson', () => {
     expect(r.points.every((p) => p.statePension === 0)).toBe(true);
   });
 
+  it('labels each year with its life stage', () => {
+    const r = projectPerson({ ...P, monthlyContribution: 200, retirementAge: 50 }, A, 2026);
+    const stageAt = (age: number) => r.points.find((p) => p.age === age)!.stage;
+    expect(stageAt(49)).toBe('contributing');
+    expect(stageAt(50)).toBe('coasting');
+    expect(stageAt(57)).toBe('drawdown');
+    expect(stageAt(68)).toBe('drawdownSP');
+    // No contribution at all is coasting; no State Pension stays in plain drawdown.
+    const idle = projectPerson({ ...P, statePensionAnnual: 0 }, A, 2026);
+    expect(idle.points[0].stage).toBe('coasting');
+    expect(idle.points.at(-1)!.stage).toBe('drawdown');
+  });
+
   it('applies a one-off crash at the shock age', () => {
     const base = projectPerson(P, A, 2026);
     const shocked = projectPerson(P, { ...A, shockPct: 0.3, shockAge: 57 }, 2026);

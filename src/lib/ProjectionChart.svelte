@@ -1,63 +1,125 @@
+<script lang="ts" module>
+  import type { Stage } from './pension';
+
+  export const STAGES: { stage: Stage; label: string; colour: string }[] = [
+    { stage: 'contributing', label: 'Contributing', colour: '#10b981' },
+    { stage: 'coasting', label: 'Coasting', colour: '#6ee7b7' },
+    { stage: 'drawdown', label: 'Drawdown', colour: '#f59e0b' },
+    { stage: 'drawdownSP', label: 'Drawdown + State Pension', colour: '#6366f1' },
+  ];
+
+  /** Colour of the combined household pot, which has no single stage. */
+  export const HOUSEHOLD_COLOUR = '#0ea5e9';
+</script>
+
 <script lang="ts">
   import { Chart } from './chart';
-  import type { Plugin } from 'chart.js';
-  import type { Household } from './pension';
+  import type { ChartDataset, Plugin } from 'chart.js';
+  import type { HouseholdPoint, PersonProjection } from './pension';
   import { fmtGbp, fmtGbpShort } from './format';
   import { theme } from './theme.svelte';
 
   let {
+    years,
     household,
-    accessAge,
-    /** State Pension age per person, null for people without one (same order as household.perPerson). */
-    spAges,
-  }: { household: Household; accessAge: number; spAges: (number | null)[] } = $props();
+    person,
+    yMax,
+    y1Max,
+    height = 340,
+  }: {
+    /** Calendar years for the x axis (shared across charts so they line up). */
+    years: number[];
+    /** Combined view: one pot series in a single colour, no milestones. */
+    household?: HouseholdPoint[];
+    /** Per-person view: pot coloured by stage, with access / State Pension markers. */
+    person?: PersonProjection;
+    /** Fixed axis maxima so several per-person charts share a scale. */
+    yMax?: number;
+    y1Max?: number;
+    height?: number;
+  } = $props();
 
   let canvas = $state<HTMLCanvasElement | null>(null);
 
-  // Life-stage colours for the pot bars.
-  const STAGE = {
-    growth: '#10b981', // accumulation
-    drawdown: '#f59e0b', // drawing down, pre-State-Pension
-    drawdownSP: '#6366f1', // drawing down + State Pension
-  };
-
   $effect(() => {
-    if (!canvas || !household.points.length) return;
+    if (!canvas || !years.length) return;
     const dark = theme.dark;
     const colours = {
       legend: dark ? '#cbd5e1' : '#334155',
       ticks: dark ? '#94a3b8' : '#64748b',
       grid: dark ? '#1e293b' : '#e2e8f0',
       halo: dark ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.9)',
+      income: dark ? '#f8fafc' : '#0f172a',
     };
-    const hh = household;
-    const labels = hh.points.map((p) => String(p.year));
+    const labels = years.map(String);
+    const at = <T extends { year: number }>(pts: T[], year: number) => pts.find((p) => p.year === year);
 
-    // Earliest access / State Pension calendar years across people. Only people
-    // who get a State Pension count towards the State Pension marker.
-    const firstYear = (pred: (age: number, i: number) => boolean) =>
-      Math.min(
-        ...hh.perPerson.map((pp, i) => pp.points.find((p) => pred(p.age, i))?.year ?? Infinity),
-      );
-    const accessYear = firstYear((age) => age >= accessAge);
-    const spYear = firstYear((age, i) => spAges[i] != null && age >= (spAges[i] as number));
+    // ── Pot bars ──────────────────────────────────────────────────────────────
+    const potDatasets: ChartDataset<'bar', (number | null)[]>[] = [];
+    if (person) {
+      // One dataset per stage, each carrying the pot only in that stage's years,
+      // so the bars share one axis and the legend explains the colours.
+      for (const { stage, label, colour } of STAGES) {
+        const data = years.map((y) => {
+          const pt = at(person.points, y);
+          return pt && pt.stage === stage ? pt.pot : null;
+        });
+        if (!data.some((v) => v !== null)) continue;
+        potDatasets.push({ type: 'bar', label, data, backgroundColor: colour, borderWidth: 0, stack: 'pot', order: 1 });
+      }
+    } else if (household) {
+      potDatasets.push({
+        type: 'bar',
+        label: 'Combined pot',
+        data: years.map((y) => at(household, y)?.pot ?? null),
+        backgroundColor: HOUSEHOLD_COLOUR,
+        borderWidth: 0,
+        stack: 'pot',
+        order: 1, // drawn before (under) the income line, which is order 0
+      });
+    }
 
-    const markers = [
-      { year: accessYear, label: 'Access', colour: '#16a34a' },
-      { year: spYear, label: 'State Pension', colour: '#dc2626' },
-    ].filter((m) => Number.isFinite(m.year));
+    const pts = person?.points ?? household ?? [];
+    const incomeDataset = {
+      type: 'line' as const,
+      label: 'Income /yr',
+      yAxisID: 'y1',
+      data: years.map((y) => at(pts, y)?.totalIncome ?? null),
+      // Neutral ink rather than a hue: it has to read over every bar colour.
+      borderColor: colours.income,
+      backgroundColor: colours.income,
+      tension: 0.3,
+      pointRadius: 0,
+      pointHoverRadius: 4,
+      borderWidth: 2.5,
+      fill: false,
+      order: 0, // Chart.js draws lower `order` last, i.e. on top
+    };
+
+    // ── Markers (per-person view only) ────────────────────────────────────────
+    const markers: { year: number; label: string; colour: string }[] = [];
+    if (person) {
+      const access = person.points.find((p) => p.stage === 'drawdown' || p.stage === 'drawdownSP');
+      const sp = person.points.find((p) => p.statePension > 0);
+      if (access) markers.push({ year: access.year, label: 'Access', colour: '#16a34a' });
+      if (sp) markers.push({ year: sp.year, label: 'State Pension', colour: '#dc2626' });
+    }
 
     const markerPlugin: Plugin<'bar' | 'line'> = {
       id: 'pensionMarkers',
       afterDatasetsDraw(chart) {
         const { ctx: c, chartArea: ca, scales } = chart;
         c.save();
-        c.font = 'bold 13px system-ui,sans-serif';
+        c.font = 'bold 12px system-ui,sans-serif';
+        const h = 19;
+        const padX = 7;
+        let prevRight = -Infinity;
+        let row = 0;
         for (const { year, label, colour } of markers) {
           const x = scales.x.getPixelForValue(labels.indexOf(String(year)));
           if (x < ca.left || x > ca.right) continue;
 
-          // Dashed line over a contrasting casing, visible whatever bar is behind.
+          // Dashed line over a contrasting casing, visible whatever is behind it.
           c.setLineDash([5, 4]);
           for (const [w, s] of [[5, colours.halo], [3, colour]] as const) {
             c.lineWidth = w;
@@ -69,13 +131,13 @@
           }
           c.setLineDash([]);
 
-          // Label pill: solid badge in the marker colour with white text.
+          // Label pill; drops a row if it would overlap the previous one.
           const text = `${label} ’${String(year).slice(2)}`;
-          const padX = 7;
-          const h = 20;
           const w = c.measureText(text).width + padX * 2;
           const bx = Math.min(Math.max(x + 5, ca.left), ca.right - w);
-          const by = ca.top + 4;
+          row = bx < prevRight + 4 ? row + 1 : 0;
+          prevRight = bx + w;
+          const by = ca.top + 4 + row * (h + 4);
           c.beginPath();
           c.roundRect(bx, by, w, h, 5);
           c.fillStyle = colour;
@@ -89,41 +151,7 @@
       },
     };
 
-    const stageOf = (year: number): keyof typeof STAGE =>
-      year < accessYear ? 'growth' : year < spYear ? 'drawdown' : 'drawdownSP';
-
-    // One dataset per stage, each carrying the pot only for its years, so the
-    // bars share one axis and the legend explains the colours. Stages that
-    // never occur (e.g. no State Pension) are left out of the legend.
-    const stages: [keyof typeof STAGE, string][] = [
-      ['growth', 'Pot · growth'],
-      ['drawdown', 'Pot · drawdown'],
-      ['drawdownSP', 'Pot · drawdown + State Pension'],
-    ];
-    const potDatasets = stages
-      .map(([stage, label]) => ({
-        type: 'bar' as const,
-        label,
-        yAxisID: 'y',
-        data: hh.points.map((hp) => (stageOf(hp.year) === stage ? hp.pot : null)),
-        backgroundColor: STAGE[stage],
-        borderWidth: 0,
-      }))
-      .filter((d) => d.data.some((v) => v !== null));
-
-    const incomeDataset = {
-      type: 'line' as const,
-      label: 'Income /yr',
-      yAxisID: 'y1',
-      data: hh.points.map((p) => p.totalIncome),
-      borderColor: '#6366f1',
-      backgroundColor: '#6366f120',
-      tension: 0.3,
-      pointRadius: 0,
-      borderWidth: 2,
-      fill: true,
-    };
-
+    const money = (v: string | number) => fmtGbpShort(Number(v));
     const chart = new Chart(canvas, {
       type: 'bar',
       data: { labels, datasets: [...potDatasets, incomeDataset] as never },
@@ -149,14 +177,17 @@
           y: {
             stacked: true,
             position: 'left',
+            suggestedMax: yMax,
             grid: { color: colours.grid },
-            ticks: { color: colours.ticks, callback: (v) => fmtGbpShort(Number(v)) },
+            ticks: { color: colours.ticks, callback: money },
             title: { display: true, text: 'Pot value', color: colours.ticks },
           },
           y1: {
             position: 'right',
+            min: 0,
+            suggestedMax: y1Max,
             grid: { display: false },
-            ticks: { color: colours.ticks, callback: (v) => fmtGbpShort(Number(v)) },
+            ticks: { color: colours.ticks, callback: money },
             title: { display: true, text: 'Income /yr', color: colours.ticks },
           },
         },
@@ -166,11 +197,11 @@
   });
 </script>
 
-<div class="chart-box" role="img" aria-label="Projected pension pot and income by year">
+<div class="chart-box" style="height:{height}px" role="img" aria-label="Projected pension pot and income by year">
   <canvas bind:this={canvas}></canvas>
 </div>
 
 <style>
-  .chart-box { position: relative; height: 340px; }
-  @media (max-width: 600px) { .chart-box { height: 280px; } }
+  .chart-box { position: relative; }
+  @media (max-width: 600px) { .chart-box { max-height: 280px; } }
 </style>

@@ -15,8 +15,10 @@ browser; nothing is sent to a server.
 - **Shared assumptions**: growth, inflation, drawdown rate, flat tax on
   drawdown, private-pension access age, plan end age.
 - **Worst case**: a one-off market crash at a chosen age.
-- **Chart**: pot by life stage (growth / drawdown / drawdown + State Pension)
-  with income overlaid and markers for access and State Pension.
+- **Chart**: pot coloured by life stage (contributing / coasting / drawdown /
+  drawdown + State Pension) with income overlaid and markers for access and
+  State Pension. With more than one person, a toggle switches between the
+  combined household pot and one chart per person on a shared scale.
 - **Share link**: the whole plan is encoded in the URL fragment (`#plan=…`),
   which browsers never send to a server. Opening a link shows the shared plan
   without overwriting your own saved one, until you choose to keep it.

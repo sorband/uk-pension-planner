@@ -51,6 +51,38 @@
     return ages.length === 1 ? ` (${ages[0]})` : '';
   });
 
+  // ── Chart view ────────────────────────────────────────────────────────────────
+  type ChartView = 'household' | 'person';
+  const VIEW_KEY = 'uk-pension-planner.chartView';
+  const chartViews: [ChartView, string][] = [
+    ['household', 'Household'],
+    ['person', 'Per person'],
+  ];
+  function readView(): ChartView {
+    try {
+      return localStorage.getItem(VIEW_KEY) === 'person' ? 'person' : 'household';
+    } catch {
+      return 'household';
+    }
+  }
+  let chartView = $state<ChartView>(readView());
+  function setChartView(v: ChartView) {
+    chartView = v;
+    try {
+      localStorage.setItem(VIEW_KEY, v);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  // Every chart spans the household's years; per-person charts share one scale
+  // so their bars are comparable at a glance.
+  let years = $derived(household.points.map((p) => p.year));
+  let scale = $derived({
+    pot: Math.max(0, ...household.perPerson.flatMap((pp) => pp.points.map((p) => p.pot))),
+    income: Math.max(0, ...household.perPerson.flatMap((pp) => pp.points.map((p) => p.totalIncome))),
+  });
+
   // ── Persistence ───────────────────────────────────────────────────────────────
   $effect(() => {
     if (!viewingShared) save(clean);
@@ -187,7 +219,7 @@
         </div>
       {/if}
       <div class="stat">
-        <div class="stat-label">Left at age {clean.assumptions.endAge}</div>
+        <div class="stat-label">Inheritance (age {clean.assumptions.endAge})</div>
         <div class="stat-value">{fmtGbp(household.potAtEnd)}</div>
         <div class="stat-sub">pot remaining after drawdown</div>
       </div>
@@ -198,9 +230,35 @@
   <section class="card">
     <div class="card-head">
       <h2>Projection</h2>
-      <span class="hint">{solo ? 'pot' : 'combined pot'} (bars) · income (line)</span>
+      <span class="hint">
+        {#if solo}pot by stage (bars) · income (line)
+        {:else if chartView === 'household'}combined pot (bars) · income (line) · switch to per person for stages
+        {:else}each person’s pot by stage, on a shared scale{/if}
+      </span>
+      {#if !solo}
+        <div class="seg seg-light head-action" role="group" aria-label="Chart view">
+          {#each chartViews as [value, label] (value)}
+            <button type="button" class:active={chartView === value} aria-pressed={chartView === value} onclick={() => setChartView(value)}>{label}</button>
+          {/each}
+        </div>
+      {/if}
     </div>
-    <ProjectionChart {household} accessAge={clean.assumptions.accessAge} {spAges} />
+    {#if solo}
+      <ProjectionChart {years} person={household.perPerson[0]} />
+    {:else if chartView === 'household'}
+      <ProjectionChart {years} household={household.points} />
+    {:else}
+      <div class="person-charts">
+        {#each household.perPerson as pp, i (clean.people[i].id)}
+          <div>
+            <div class="person-chart-name" style="--accent:{PERSON_PALETTE[i % PERSON_PALETTE.length]}">
+              <span class="person-dot"></span>{pp.name}
+            </div>
+            <ProjectionChart {years} person={pp} yMax={scale.pot} y1Max={scale.income} height={240} />
+          </div>
+        {/each}
+      </div>
+    {/if}
   </section>
 
   <!-- People -->
@@ -208,6 +266,9 @@
     <div class="card-head">
       <h2>{solo ? 'You' : 'People'}</h2>
       <span class="hint">add a partner to plan as a household</span>
+      {#if plan.people.length < MAX_PEOPLE}
+        <button type="button" class="btn btn-sm head-action" onclick={addPerson}>+ Add person</button>
+      {/if}
     </div>
     <div class="person-grid">
       {#each plan.people as p, i (p.id)}
@@ -258,9 +319,6 @@
           {/if}
         </div>
       {/each}
-      {#if plan.people.length < MAX_PEOPLE}
-        <button type="button" class="person-add" onclick={addPerson}>+ Add person</button>
-      {/if}
     </div>
   </section>
 
@@ -367,6 +425,12 @@
     padding: .3rem .6rem; border-radius: 5px; cursor: pointer;
   }
   .seg button.active { background: rgba(255,255,255,.16); color: #fff; }
+  .seg-light { background: var(--surface-2); border: 1px solid var(--border); }
+  .seg-light button { color: var(--text-2); }
+  .seg-light button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+
+  .person-charts { display: flex; flex-direction: column; gap: 1.25rem; }
+  .person-chart-name { display: flex; align-items: center; gap: .5rem; font-weight: 600; font-size: .85rem; margin-bottom: .35rem; color: var(--text-2); }
 
   .wrap { max-width: 1100px; margin: 0 auto; padding: 1.25rem 1rem 2rem; display: flex; flex-direction: column; gap: 1.25rem; }
 
@@ -409,11 +473,8 @@
     width: 28px; height: 28px; border-radius: 6px;
   }
   .btn-icon:hover { background: var(--surface-2); color: var(--danger); }
-  .person-add {
-    border: 1.5px dashed var(--border-2); border-radius: 10px; background: none; color: var(--text-2);
-    font: inherit; font-weight: 600; font-size: .9rem; cursor: pointer; min-height: 120px;
-  }
-  .person-add:hover { border-color: var(--primary); color: var(--primary); }
+  .head-action { margin-left: auto; align-self: center; }
+  .btn-sm { font-size: .76rem; padding: .25rem .6rem; border-radius: 6px; }
 
   .check { display: flex; align-items: center; gap: .5rem; font-size: .85rem; color: var(--text-2); cursor: pointer; }
   .check input { width: 16px; height: 16px; accent-color: var(--primary); }
