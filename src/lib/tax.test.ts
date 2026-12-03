@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_BANDS, TAX, incomeTax, taxBreakdown, thresholdFactor } from './tax';
+import { DEFAULT_BANDS, TAX, grossForNet, incomeTax, taxBreakdown, thresholdFactor } from './tax';
 
 describe('incomeTax (rUK 2026/27)', () => {
   it.each([
@@ -72,5 +72,25 @@ describe('taxBreakdown', () => {
     expect(taxBreakdown(110_000).marginal).toBeCloseTo(0.6, 6);
     expect(taxBreakdown(10_000).marginal).toBe(0);
     expect(taxBreakdown(20_000).marginal).toBeCloseTo(0.2, 6);
+  });
+});
+
+describe('grossForNet', () => {
+  const netAfterBands = (g: number) => g - incomeTax(g);
+
+  it.each([5_000, 20_000, 45_000, 80_000, 120_000, 200_000])('finds the gross for £%i take-home', (need) => {
+    const g = grossForNet(need, netAfterBands, 1e7);
+    expect(netAfterBands(g)).toBeCloseTo(need, 1);
+    expect(g).toBeGreaterThanOrEqual(need);
+  });
+
+  it('is exact inside the personal allowance', () => {
+    expect(grossForNet(10_000, netAfterBands, 1e7)).toBeCloseTo(10_000, 1);
+  });
+
+  it('caps at the maximum and returns 0 for no need', () => {
+    expect(grossForNet(50_000, netAfterBands, 30_000)).toBe(30_000);
+    expect(grossForNet(0, netAfterBands, 30_000)).toBe(0);
+    expect(grossForNet(10_000, netAfterBands, 0)).toBe(0);
   });
 });

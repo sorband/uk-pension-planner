@@ -122,3 +122,21 @@ export function taxBreakdown(income: number, factor = 1, bands: TaxBands = DEFAU
     taperStart: b.taperFrom,
   };
 }
+
+/**
+ * The gross withdrawal, between 0 and `maxGross`, whose take-home `netOf(gross)`
+ * equals `need`. `netOf` must be increasing (it is: marginal tax is below 100%),
+ * so bisection converges. Returns `maxGross` when even that falls short.
+ */
+export function grossForNet(need: number, netOf: (gross: number) => number, maxGross: number): number {
+  if (need <= 0 || maxGross <= 0) return 0;
+  if (netOf(maxGross) <= need) return maxGross;
+  let lo = 0;
+  let hi = maxGross;
+  for (let i = 0; i < 60 && hi - lo > 0.005; i++) {
+    const mid = (lo + hi) / 2;
+    if (netOf(mid) < need) lo = mid;
+    else hi = mid;
+  }
+  return hi;
+}

@@ -196,3 +196,69 @@ describe('tax bands and tax-free cash', () => {
     expect(frozen[4].tax).toBeGreaterThan(indexed[4].tax);
   });
 });
+
+describe('target income drawdown', () => {
+  const Y = 2031; // thresholds unfrozen: today's figures exactly
+  const target: Assumptions = { ...A, taxMode: 'bands', drawdownMode: 'target', nominalGrowth: 0.025 }; // 0% real
+  const base: PersonInput = {
+    ...P,
+    currentAge: 60,
+    startingPot: 500_000,
+    statePensionAnnual: 12_000,
+    statePensionAge: 66,
+    taxFreeCash: 'none',
+    targetNet: 30_000,
+  };
+
+  it('withdraws just enough for the target take-home', () => {
+    const r = projectPerson(base, target, Y);
+    for (const pt of r.points.slice(0, 15)) {
+      expect(pt.totalIncome).toBeCloseTo(30_000, 1);
+      expect(pt.shortfall).toBe(0);
+    }
+    // Before the State Pension, the whole £30k comes from the pot, grossed up for tax.
+    const first = r.points[0];
+    expect(first.grossDrawdown).toBeCloseTo(12_570 + (30_000 - 12_570) / 0.8, 0);
+    // With the State Pension, the pot only tops it up.
+    const withSP = r.points.find((p) => p.age === 66)!;
+    expect(withSP.grossDrawdown).toBeLessThan(first.grossDrawdown);
+  });
+
+  it('honours tax-free cash when grossing up', () => {
+    const ufpls = projectPerson({ ...base, taxFreeCash: 'ufpls' }, target, Y).points[0];
+    const none = projectPerson(base, target, Y).points[0];
+    expect(ufpls.totalIncome).toBeCloseTo(30_000, 1);
+    expect(ufpls.grossDrawdown).toBeLessThan(none.grossDrawdown);
+  });
+
+  it('reports a shortfall and the age the pot empties', () => {
+    const r = projectPerson({ ...base, startingPot: 100_000 }, target, Y);
+    expect(r.potEmptyAge).not.toBeNull();
+    const empty = r.points.find((p) => p.age === r.potEmptyAge)!;
+    expect(empty.shortfall).toBeGreaterThan(0);
+    expect(empty.totalIncome).toBeLessThan(30_000);
+    // Once empty, income is the State Pension alone.
+    const later = r.points.find((p) => p.age === 90)!;
+    expect(later.pot).toBe(0);
+    expect(later.totalIncome).toBeCloseTo(12_000, 6);
+  });
+
+  it('accepts a target that changes over time', () => {
+    const r = projectPerson({ ...base, targetNet: (t) => (t < 5 ? 40_000 : 20_000) }, target, Y);
+    expect(r.points[0].totalIncome).toBeCloseTo(40_000, 1);
+    expect(r.points[6].totalIncome).toBeCloseTo(20_000, 1);
+  });
+
+  it('never draws below the State Pension or before access', () => {
+    const r = projectPerson({ ...base, currentAge: 50, targetNet: 5_000 }, target, Y);
+    expect(r.points.find((p) => p.age === 55)!.grossDrawdown).toBe(0); // before access
+    expect(r.points.find((p) => p.age === 70)!.grossDrawdown).toBe(0); // State Pension alone beats the target
+  });
+
+  it('leaves percent mode unchanged without a mode', () => {
+    const { drawdownMode: _m, ...percent } = target;
+    const a = projectPerson(base, percent, Y).points[0];
+    expect(a.grossDrawdown).toBeCloseTo(500_000 * 0.04, 6);
+    expect(projectPerson(base, percent, Y).potEmptyAge).toBeNull();
+  });
+});
