@@ -55,7 +55,7 @@ export interface Assumptions {
   flatTax: number;
   /** Income tax thresholds for `taxMode: 'bands'`. */
   bands: TaxBands;
-  /** Age at which the private pension can be accessed (UK: 57 from April 2028). */
+  /** Age at which the private pension can be accessed (UK: 57 from April 2028); a person's own `accessAge` wins. */
   accessAge: number;
   /** Age the projection runs to. */
   endAge: number;
@@ -86,6 +86,8 @@ export interface PersonInput {
   /** Age at which the State Pension starts. */
   statePensionAge: number;
   taxFreeCash: TaxFreeCash;
+  /** This person's private pension access age, overriding `Assumptions.accessAge`. */
+  accessAge?: number;
   /**
    * Target take-home income per year in today's £ (drawdown + State Pension,
    * after tax), for 'target' mode. A function of years-from-now `t` lets the
@@ -185,6 +187,7 @@ export function projectPerson(
   a: Assumptions,
   thisYear = new Date().getFullYear(),
 ): PersonProjection {
+  const accessAge = p.accessAge ?? a.accessAge;
   const real = realRate(a.nominalGrowth, a.inflation);
   const monthlyReal = Math.pow(1 + real, 1 / 12) - 1;
   const points: ProjectionPoint[] = [];
@@ -207,7 +210,7 @@ export function projectPerson(
     const year = thisYear + t;
     const factor = thresholdFactor(year, thisYear, a.inflation, a.bands.freezeLastYear);
     const allowanceNow = TAX.lumpSumAllowance * factor;
-    const inDrawdown = age >= a.accessAge;
+    const inDrawdown = age >= accessAge;
     const potAtStart = pot;
 
     // Lump-sum tax-free cash: once, in the first accessible year, before drawdown.
@@ -292,7 +295,7 @@ export function projectPerson(
     }
   }
 
-  const atAccess = points.find((pt) => pt.age >= a.accessAge);
+  const atAccess = points.find((pt) => pt.age >= accessAge);
   const atSP = points.find((pt) => pt.age >= p.statePensionAge);
 
   return {
@@ -303,7 +306,7 @@ export function projectPerson(
     incomePreSP: atAccess?.drawdown ?? 0,
     incomePostSP: atSP?.totalIncome ?? 0,
     incomePreSPEnd:
-      points.find((pt) => pt.age === p.statePensionAge - 1 && pt.age >= a.accessAge)?.drawdown ??
+      points.find((pt) => pt.age === p.statePensionAge - 1 && pt.age >= accessAge)?.drawdown ??
       atAccess?.drawdown ??
       0,
     incomeAtEnd: points[points.length - 1]?.totalIncome ?? 0,

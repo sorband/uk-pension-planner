@@ -96,6 +96,13 @@ describe('projectPerson', () => {
     expect(early.incomePreSPEnd).toBe(early.incomePreSP);
   });
 
+  it('lets a person override the shared access age', () => {
+    const r = projectPerson({ ...P, accessAge: 60 }, A, 2026);
+    expect(r.points.find((p) => p.age === 59)!.grossDrawdown).toBe(0);
+    expect(r.points.find((p) => p.age === 60)!.grossDrawdown).toBeGreaterThan(0);
+    expect(r.pointPreSP?.age).toBe(60);
+  });
+
   it('applies a one-off crash at the shock age', () => {
     const base = projectPerson(P, A, 2026);
     const shocked = projectPerson(P, { ...A, shockPct: 0.3, shockAge: 57 }, 2026);
