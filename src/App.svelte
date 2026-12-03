@@ -22,6 +22,7 @@
   } from './lib/plan';
   import { fmtGbp, PERSON_PALETTE } from './lib/format';
   import { copyText } from './lib/clipboard';
+  import { CRASHES, crashFor } from './lib/crashes';
   import { theme, type ThemePref } from './lib/theme.svelte';
 
   // ── Initial plan: a share link wins, then the saved plan, then defaults ────────
@@ -367,9 +368,25 @@
       <h2>Worst case</h2>
       <span class="hint">stress-test a one-off market crash that wipes a slice off the pot</span>
     </div>
+    <div class="crash-chips" role="group" aria-label="Historical crashes">
+      {#each CRASHES as c (c.id)}
+        {@const on = clean.assumptions.shockPct === c.pct}
+        <button
+          type="button"
+          class="crash-chip"
+          class:active={on}
+          aria-pressed={on}
+          title="{c.index}, peak to trough"
+          onclick={() => (plan.assumptions.shockPct = on ? 0 : c.pct)}
+        >
+          <span class="crash-name">{c.name} <em>{c.period}</em></span>
+          <span class="crash-pct">−{c.pct}%</span>
+        </button>
+      {/each}
+    </div>
     <div class="field-grid">
       <label class="field">
-        <span>Crash <em>pot wiped</em></span>
+        <span>Crash <em>pot wiped · or pick one above</em></span>
         <span class="field-in"><input type="number" min="0" max="100" step="5" bind:value={plan.assumptions.shockPct} /><span class="suffix">%</span></span>
       </label>
       <label class="field">
@@ -378,10 +395,14 @@
       </label>
     </div>
     {#if clean.assumptions.shockPct > 0}
+      {@const crash = crashFor(clean.assumptions.shockPct)}
       <p class="shock-note">
-        Modelling a {clean.assumptions.shockPct}% crash at age {clean.assumptions.shockAge}{solo ? '' : ' (each person’s own age)'} — all figures above include the hit.
+        Modelling a {clean.assumptions.shockPct}% crash{crash ? ` (${crash.name}, ${crash.period})` : ''} at age {clean.assumptions.shockAge}{solo ? '' : ' (each person’s own age)'} — all figures above include the hit.
       </p>
     {/if}
+    <p class="crash-foot">
+      Historical figures are peak-to-trough falls in a stock market index (FTSE 100 where it existed), applied here as a single hit. A mixed pension fund holding bonds and cash usually falls less, and real crashes unfold over months or years.
+    </p>
   </section>
 
   <!-- How it works -->
@@ -486,6 +507,20 @@
 
   .check { display: flex; align-items: center; gap: .5rem; font-size: .85rem; color: var(--text-2); cursor: pointer; }
   .check input { width: 16px; height: 16px; accent-color: var(--primary); }
+
+  .crash-chips { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
+  .crash-chip {
+    display: flex; align-items: baseline; gap: .5rem; cursor: pointer;
+    font: inherit; font-size: .8rem; color: var(--text-2);
+    background: var(--surface-2); border: 1.5px solid var(--border-2); border-radius: 999px;
+    padding: .3rem .75rem;
+  }
+  .crash-chip:hover { border-color: var(--danger); }
+  .crash-chip em { font-style: normal; color: var(--text-muted); }
+  .crash-pct { font-weight: 700; color: var(--danger-text); font-variant-numeric: tabular-nums; }
+  .crash-chip.active { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .crash-chip.active em, .crash-chip.active .crash-pct { color: #fff; }
+  .crash-foot { margin-top: .75rem; font-size: .74rem; color: var(--text-muted); line-height: 1.5; }
 
   .shock-note { margin-top: .9rem; font-size: .8rem; color: var(--danger-text); font-weight: 500; }
 

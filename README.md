@@ -14,7 +14,9 @@ browser; nothing is sent to a server.
   amount and start age).
 - **Shared assumptions**: growth, inflation, drawdown rate, flat tax on
   drawdown, private-pension access age, plan end age.
-- **Worst case**: a one-off market crash at a chosen age.
+- **Worst case**: a one-off market crash at a chosen age, either a custom
+  size or one-click historical crashes (1929, 1973–74, 1987, dot-com, 2008,
+  COVID) using their peak-to-trough index falls.
 - **Chart**: pot coloured by life stage (contributing / coasting / drawdown /
   drawdown + State Pension) with income overlaid and markers for access and
   State Pension. With more than one person, a toggle switches between the
