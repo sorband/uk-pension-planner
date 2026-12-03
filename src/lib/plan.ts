@@ -5,7 +5,8 @@
 // plumbing around it: defaults, validation, conversion to model inputs, the
 // share-link encoding and localStorage persistence.
 
-import type { Assumptions, PersonInput } from './pension';
+import type { Assumptions, PersonInput, TaxFreeCash } from './pension';
+import { DEFAULT_BANDS } from './tax';
 
 export interface PersonPlan {
   /** Runtime-only key for keyed lists; never saved or shared. */
@@ -21,13 +22,24 @@ export interface PersonPlan {
   /** £ per year. */
   spAnnual: number;
   spAge: number;
+  /** How this person takes their 25% tax-free cash. */
+  taxFree: TaxFreeCash;
 }
 
 export interface AssumptionsPlan {
   growthPct: number;
   inflationPct: number;
   drawdownPct: number;
+  /** UK income tax bands, or a rough flat rate. */
+  taxMode: 'bands' | 'flat';
+  /** Flat rate used when taxMode is 'flat'. */
   taxPct: number;
+  /** Editable thresholds, £ today (defaults: 2026/27 rUK). */
+  personalAllowance: number;
+  higherFrom: number;
+  additionalFrom: number;
+  /** Thresholds frozen in cash terms up to this year's tax year (2030 = 2030/31). */
+  freezeUntil: number;
   accessAge: number;
   endAge: number;
   shockPct: number;
@@ -49,7 +61,12 @@ export const DEFAULT_ASSUMPTIONS: AssumptionsPlan = {
   growthPct: 5,
   inflationPct: 2.5,
   drawdownPct: 4,
+  taxMode: 'bands',
   taxPct: 20,
+  personalAllowance: DEFAULT_BANDS.personalAllowance,
+  higherFrom: DEFAULT_BANDS.higherFrom,
+  additionalFrom: DEFAULT_BANDS.additionalFrom,
+  freezeUntil: DEFAULT_BANDS.freezeLastYear,
   accessAge: 57,
   endAge: 95,
   shockPct: 0,
@@ -71,6 +88,7 @@ export function defaultPerson(name = 'You'): PersonPlan {
     statePension: true,
     spAnnual: FULL_STATE_PENSION,
     spAge: 68,
+    taxFree: 'ufpls',
   };
 }
 
@@ -86,6 +104,12 @@ function num(v: unknown, fallback: number, min: number, max: number, int = false
   const c = Math.min(max, Math.max(min, n));
   return int ? Math.round(c) : c;
 }
+
+function oneOf<T extends string>(v: unknown, options: readonly T[], fallback: T): T {
+  return options.includes(v as T) ? (v as T) : fallback;
+}
+
+export const TAX_FREE_OPTIONS = ['ufpls', 'lump', 'none'] as const;
 
 function obj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -105,6 +129,7 @@ function sanitizePerson(raw: unknown, i: number): PersonPlan {
     statePension: typeof r.statePension === 'boolean' ? r.statePension : d.statePension,
     spAnnual: num(r.spAnnual, d.spAnnual, 0, 1e6),
     spAge: num(r.spAge, d.spAge, 50, 100, true),
+    taxFree: oneOf(r.taxFree, TAX_FREE_OPTIONS, d.taxFree),
   };
 }
 
@@ -116,6 +141,10 @@ export function sanitizePlan(raw: unknown): Plan {
   const r = obj(raw);
   const a = obj(r.assumptions);
   const d = DEFAULT_ASSUMPTIONS;
+  const personalAllowance = num(a.personalAllowance, d.personalAllowance, 0, 1e6);
+  // Keep the bands in order: 40% can't start below the allowance, 45% below 40%.
+  const higherFrom = Math.max(personalAllowance, num(a.higherFrom, d.higherFrom, 0, 1e7));
+  const additionalFrom = Math.max(higherFrom, num(a.additionalFrom, d.additionalFrom, 0, 1e8));
   const peopleRaw = Array.isArray(r.people) ? r.people.slice(0, MAX_PEOPLE) : [];
   const people = peopleRaw.map(sanitizePerson);
   return {
@@ -123,7 +152,12 @@ export function sanitizePlan(raw: unknown): Plan {
       growthPct: num(a.growthPct, d.growthPct, -10, 30),
       inflationPct: num(a.inflationPct, d.inflationPct, -5, 20),
       drawdownPct: num(a.drawdownPct, d.drawdownPct, 0, 100),
+      taxMode: oneOf(a.taxMode, ['bands', 'flat'] as const, d.taxMode),
       taxPct: num(a.taxPct, d.taxPct, 0, 100),
+      personalAllowance,
+      higherFrom,
+      additionalFrom,
+      freezeUntil: num(a.freezeUntil, d.freezeUntil, 2000, 2200, true),
       accessAge: num(a.accessAge, d.accessAge, 40, 100, true),
       endAge: num(a.endAge, d.endAge, 50, 120, true),
       shockPct: num(a.shockPct, d.shockPct, 0, 100),
@@ -140,7 +174,14 @@ export function toAssumptions(a: AssumptionsPlan): Assumptions {
     nominalGrowth: a.growthPct / 100,
     inflation: a.inflationPct / 100,
     drawdown: a.drawdownPct / 100,
-    tax: a.taxPct / 100,
+    taxMode: a.taxMode,
+    flatTax: a.taxPct / 100,
+    bands: {
+      personalAllowance: a.personalAllowance,
+      higherFrom: a.higherFrom,
+      additionalFrom: a.additionalFrom,
+      freezeLastYear: a.freezeUntil,
+    },
     accessAge: a.accessAge,
     endAge: a.endAge,
     shockPct: a.shockPct / 100,
@@ -157,6 +198,7 @@ export function toPersonInput(p: PersonPlan): PersonInput {
     retirementAge: p.retirementAge,
     statePensionAnnual: p.statePension ? p.spAnnual : 0,
     statePensionAge: p.spAge,
+    taxFreeCash: p.taxFree,
   };
 }
 

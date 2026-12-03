@@ -27,6 +27,7 @@
     yMax,
     y1Max,
     height = 340,
+    showTax = true,
   }: {
     /** Calendar years for the x axis (shared across charts so they line up). */
     years: number[];
@@ -38,6 +39,8 @@
     yMax?: number;
     y1Max?: number;
     height?: number;
+    /** Draw the tax line (hidden outside advanced mode). */
+    showTax?: boolean;
   } = $props();
 
   let canvas = $state<HTMLCanvasElement | null>(null);
@@ -51,6 +54,7 @@
       grid: dark ? '#1e293b' : '#e2e8f0',
       halo: dark ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.9)',
       income: dark ? '#f8fafc' : '#0f172a',
+      tax: dark ? '#f87171' : '#dc2626',
     };
     const labels = years.map(String);
     const at = <T extends { year: number }>(pts: T[], year: number) => pts.find((p) => p.year === year);
@@ -96,6 +100,25 @@
       fill: false,
       order: 0, // Chart.js draws lower `order` last, i.e. on top
     };
+
+    // Tax on the income axis: dashed red, drawn over the bars like income.
+    const taxData = years.map((y) => at(pts, y)?.tax ?? null);
+    const taxDataset = {
+      type: 'line' as const,
+      label: 'Tax /yr',
+      yAxisID: 'y1',
+      data: taxData,
+      borderColor: colours.tax,
+      backgroundColor: colours.tax,
+      borderDash: [6, 4],
+      tension: 0.3,
+      pointRadius: 0,
+      pointHoverRadius: 4,
+      borderWidth: 2,
+      fill: false,
+      order: 0,
+    };
+    const lines = showTax && taxData.some((v) => (v ?? 0) > 0.5) ? [incomeDataset, taxDataset] : [incomeDataset];
 
     // ── Markers (per-person view only) ────────────────────────────────────────
     const markers: { year: number; label: string; colour: string }[] = [];
@@ -155,7 +178,7 @@
     const money = (v: string | number) => fmtGbpShort(Number(v));
     const chart = new Chart(canvas, {
       type: 'bar',
-      data: { labels, datasets: [...potDatasets, incomeDataset] as never },
+      data: { labels, datasets: [...potDatasets, ...lines] as never },
       plugins: [markerPlugin],
       options: {
         responsive: true,

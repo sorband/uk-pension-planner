@@ -79,6 +79,11 @@ body {
   outline: none; font-variant-numeric: tabular-nums;
 }
 .field-in input:disabled { color: var(--text-muted); }
+.field-in select {
+  flex: 1; min-width: 0; width: 100%; border: none; background: transparent;
+  font: inherit; font-size: .88rem; font-weight: 600; color: var(--text); outline: none; cursor: pointer;
+}
+.field-in select option { background: var(--surface); color: var(--text); }
 .prefix, .suffix { font-size: .78rem; color: var(--text-muted); }
 .field-in input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .field-in input::-webkit-outer-spin-button,

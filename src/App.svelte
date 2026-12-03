@@ -2,6 +2,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import ProjectionChart from './lib/ProjectionChart.svelte';
+  import TaxCard from './lib/TaxCard.svelte';
   import { projectHousehold, realRate } from './lib/pension';
   import {
     MAX_PEOPLE,
@@ -23,6 +24,7 @@
   import { fmtGbp, PERSON_PALETTE } from './lib/format';
   import { copyText } from './lib/clipboard';
   import { CRASHES, crashFor } from './lib/crashes';
+  import { TAX, DEFAULT_BANDS } from './lib/tax';
   import { theme, type ThemePref } from './lib/theme.svelte';
 
   // ── Initial plan: a share link wins, then the saved plan, then defaults ────────
@@ -52,6 +54,27 @@
     const ages = [...new Set(spAges.filter((a) => a !== null))];
     return ages.length === 1 ? ` (${ages[0]})` : '';
   });
+
+  // ── Advanced mode ─────────────────────────────────────────────────────────────
+  // Hides tax controls and breakdowns. The maths always applies tax; this is a
+  // per-browser display preference, not part of the plan or share link.
+  const ADVANCED_KEY = 'uk-pension-planner.advanced';
+  function readAdvanced(): boolean {
+    try {
+      return localStorage.getItem(ADVANCED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+  let advanced = $state(readAdvanced());
+  function toggleAdvanced() {
+    advanced = !advanced;
+    try {
+      localStorage.setItem(ADVANCED_KEY, advanced ? '1' : '0');
+    } catch {
+      /* storage unavailable */
+    }
+  }
 
   // ── Chart view ────────────────────────────────────────────────────────────────
   type ChartView = 'household' | 'person';
@@ -84,6 +107,29 @@
     pot: Math.max(0, ...household.perPerson.flatMap((pp) => pp.points.map((p) => p.pot))),
     income: Math.max(0, ...household.perPerson.flatMap((pp) => pp.points.map((p) => p.totalIncome))),
   });
+
+  let bandsEdited = $derived(
+    clean.assumptions.personalAllowance !== DEFAULT_BANDS.personalAllowance ||
+      clean.assumptions.higherFrom !== DEFAULT_BANDS.higherFrom ||
+      clean.assumptions.additionalFrom !== DEFAULT_BANDS.additionalFrom ||
+      clean.assumptions.freezeUntil !== DEFAULT_BANDS.freezeLastYear,
+  );
+  let customTax = $derived(
+    clean.assumptions.taxMode !== 'bands' || bandsEdited || clean.people.some((p) => p.taxFree !== 'ufpls'),
+  );
+  function resetBands() {
+    Object.assign(plan.assumptions, {
+      personalAllowance: DEFAULT_BANDS.personalAllowance,
+      higherFrom: DEFAULT_BANDS.higherFrom,
+      additionalFrom: DEFAULT_BANDS.additionalFrom,
+      freezeUntil: DEFAULT_BANDS.freezeLastYear,
+    });
+  }
+
+  /** " · 14% effective tax" for a stat's subtitle, or nothing when there's no income. */
+  function effRate(tax: number, gross: number): string {
+    return gross > 0 ? ` · ${Math.round((tax / gross) * 100)}% effective` : '';
+  }
 
   // ── Persistence ───────────────────────────────────────────────────────────────
   $effect(() => {
@@ -164,6 +210,10 @@
   <div class="topbar-inner">
     <h1><img src="./favicon.svg" alt="" width="22" height="22" />UK Pension Planner</h1>
     <div class="topbar-actions">
+      <button type="button" class="switch" role="switch" aria-checked={advanced} onclick={toggleAdvanced}>
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+        Advanced
+      </button>
       <button type="button" class="btn btn-primary" onclick={share}>Share link</button>
       <div class="seg" role="group" aria-label="Theme">
         {#each themes as [value, label] (value)}
@@ -211,13 +261,27 @@
       <div class="stat">
         <div class="stat-label">{anySP ? 'Income before State Pension' : `Income from age ${clean.assumptions.accessAge}`}</div>
         <div class="stat-value">{fmtGbp(household.incomePreSP / 12)}<span class="stat-unit">/mo</span></div>
-        <div class="stat-sub">{fmtGbp(household.incomePreSP)}/yr · drawdown · after {clean.assumptions.taxPct}% tax</div>
+        <div class="stat-sub">{fmtGbp(household.incomePreSP)}/yr · drawdown after tax{advanced ? effRate(household.taxPreSP, household.grossPreSP) : ''}</div>
       </div>
       {#if anySP}
         <div class="stat stat-accent">
           <div class="stat-label">Income with State Pension</div>
           <div class="stat-value">{fmtGbp(household.incomePostSP / 12)}<span class="stat-unit">/mo</span></div>
-          <div class="stat-sub">{fmtGbp(household.incomePostSP)}/yr · drawdown + State Pension</div>
+          <div class="stat-sub">{fmtGbp(household.incomePostSP)}/yr · drawdown + State Pension after tax{advanced ? effRate(household.taxPostSP, household.grossPostSP) : ''}</div>
+        </div>
+      {/if}
+      {#if household.lumpSum > 0}
+        <div class="stat">
+          <div class="stat-label">Tax-free lump sum</div>
+          <div class="stat-value">{fmtGbp(household.lumpSum)}</div>
+          <div class="stat-sub">25% taken as cash at access · not in income above</div>
+        </div>
+      {/if}
+      {#if advanced}
+        <div class="stat">
+          <div class="stat-label">Lifetime tax</div>
+          <div class="stat-value">{fmtGbp(household.lifetimeTax)}</div>
+          <div class="stat-sub">income tax to age {clean.assumptions.endAge}{effRate(household.lifetimeTax, household.lifetimeGross)}</div>
         </div>
       {/if}
       <div class="stat">
@@ -246,9 +310,9 @@
       {/if}
     </div>
     {#if solo}
-      <ProjectionChart {years} person={household.perPerson[0]} />
+      <ProjectionChart {years} person={household.perPerson[0]} showTax={advanced} />
     {:else if chartView === 'household'}
-      <ProjectionChart {years} household={household.points} />
+      <ProjectionChart {years} household={household.points} showTax={advanced} />
     {:else}
       <div class="person-charts">
         {#each household.perPerson as pp, i (clean.people[i].id)}
@@ -256,12 +320,32 @@
             <div class="person-chart-name" style="--accent:{PERSON_PALETTE[i % PERSON_PALETTE.length]}">
               <span class="person-dot"></span>{pp.name}
             </div>
-            <ProjectionChart {years} person={pp} yMax={scale.pot} y1Max={scale.income} height={240} />
+            <ProjectionChart {years} person={pp} yMax={scale.pot} y1Max={scale.income} height={240} showTax={advanced} />
           </div>
         {/each}
       </div>
     {/if}
   </section>
+
+  <!-- Tax -->
+  {#if advanced}
+  <section class="card">
+    <div class="card-head">
+      <h2>Tax</h2>
+      <span class="hint">
+        {clean.assumptions.taxMode === 'bands'
+          ? 'a typical year at access and at State Pension age · thresholds that year, in today’s pounds'
+          : `flat ${clean.assumptions.taxPct}% on taxable withdrawals · switch to UK bands under Assumptions for detail`}
+      </span>
+    </div>
+    <TaxCard
+      people={household.perPerson}
+      taxMode={clean.assumptions.taxMode}
+      flatTax={assumptions.flatTax}
+      bands={assumptions.bands}
+    />
+  </section>
+  {/if}
 
   <!-- People -->
   <section class="card">
@@ -319,6 +403,18 @@
               <button type="button" class="btn-link" onclick={() => (p.spAnnual = FULL_STATE_PENSION)}>Use full new State Pension ({fmtGbp(FULL_STATE_PENSION)}/yr)</button>
             {/if}
           {/if}
+          {#if advanced}
+          <label class="field">
+            <span>25% tax-free cash</span>
+            <span class="field-in">
+              <select bind:value={p.taxFree}>
+                <option value="ufpls">A quarter of each withdrawal</option>
+                <option value="lump">One lump sum at access age</option>
+                <option value="none">None (already taken)</option>
+              </select>
+            </span>
+          </label>
+          {/if}
         </div>
       {/each}
     </div>
@@ -347,10 +443,23 @@
         <span>Drawdown <em>of pot</em></span>
         <span class="field-in"><input type="number" min="0" max="100" step="0.25" bind:value={plan.assumptions.drawdownPct} /><span class="suffix">%/yr</span></span>
       </label>
+      {#if advanced}
       <label class="field">
-        <span>Tax <em>on drawdown</em></span>
-        <span class="field-in"><input type="number" min="0" max="100" step="1" bind:value={plan.assumptions.taxPct} /><span class="suffix">%</span></span>
+        <span>Income tax</span>
+        <span class="field-in">
+          <select bind:value={plan.assumptions.taxMode}>
+            <option value="bands">UK bands (rUK)</option>
+            <option value="flat">Flat rate</option>
+          </select>
+        </span>
       </label>
+      {#if plan.assumptions.taxMode === 'flat'}
+        <label class="field">
+          <span>Flat rate <em>on taxable drawdown</em></span>
+          <span class="field-in"><input type="number" min="0" max="100" step="1" bind:value={plan.assumptions.taxPct} /><span class="suffix">%</span></span>
+        </label>
+      {/if}
+      {/if}
       <label class="field">
         <span>Access age <em>private pension</em></span>
         <span class="field-in"><input type="number" min="40" max="100" step="1" bind:value={plan.assumptions.accessAge} /></span>
@@ -360,6 +469,42 @@
         <span class="field-in"><input type="number" min="50" max="120" step="1" bind:value={plan.assumptions.endAge} /></span>
       </label>
     </div>
+    {#if !advanced}
+      <p class="simple-note">
+        {#if customTax}
+          Tax uses your custom settings from Advanced mode.
+        {:else}
+          Income is taxed using 2026/27 UK bands, with a quarter of each withdrawal tax-free.
+        {/if}
+        <button type="button" class="btn-link" onclick={toggleAdvanced}>Show tax details</button>
+      </p>
+    {:else if plan.assumptions.taxMode === 'bands'}
+      <div class="subhead">
+        <h3>Tax bands</h3>
+        <span class="hint">today’s figures · change them if the rules change</span>
+        {#if bandsEdited}
+          <button type="button" class="btn-link head-action" onclick={resetBands}>Reset to 2026/27</button>
+        {/if}
+      </div>
+      <div class="field-grid">
+        <label class="field">
+          <span>Personal allowance <em>0%</em></span>
+          <span class="field-in"><span class="prefix">£</span><input type="number" min="0" step="10" bind:value={plan.assumptions.personalAllowance} /></span>
+        </label>
+        <label class="field">
+          <span>Higher rate from <em>40%</em></span>
+          <span class="field-in"><span class="prefix">£</span><input type="number" min="0" step="10" bind:value={plan.assumptions.higherFrom} /></span>
+        </label>
+        <label class="field">
+          <span>Additional rate from <em>45%</em></span>
+          <span class="field-in"><span class="prefix">£</span><input type="number" min="0" step="10" bind:value={plan.assumptions.additionalFrom} /></span>
+        </label>
+        <label class="field">
+          <span>Frozen until <em>tax year</em></span>
+          <span class="field-in"><input type="number" min="2000" max="2200" step="1" bind:value={plan.assumptions.freezeUntil} /><span class="suffix">/{String((clean.assumptions.freezeUntil + 1) % 100).padStart(2, '0')}</span></span>
+        </label>
+      </div>
+    {/if}
   </section>
 
   <!-- Worst case -->
@@ -412,9 +557,11 @@
       <ul>
         <li>Everything is in <strong>today’s pounds</strong>: growth is converted to a real rate using inflation, and contributions and the State Pension are assumed to rise with inflation.</li>
         <li>Until the access age, the pot grows monthly and takes contributions until each person’s “stop contributing” age.</li>
-        <li>From the access age, a fixed percentage of the pot is withdrawn at the start of each year and taxed at a flat rate; the rest keeps growing.</li>
+        <li>From the access age, a fixed percentage of the pot is withdrawn at the start of each year; the rest keeps growing.</li>
+        <li><strong>Tax</strong> is worked out per person using the 2026/27 bands for England, Wales and Northern Ireland: by default a {fmtGbp(DEFAULT_BANDS.personalAllowance)} personal allowance (tapered away above {fmtGbp(TAX.taperThreshold)}), 20% up to {fmtGbp(DEFAULT_BANDS.higherFrom)}, 40% up to {fmtGbp(DEFAULT_BANDS.additionalFrom)}, 45% above; you can edit these under Assumptions. The State Pension is taxable and uses up the allowance first. Thresholds are frozen in cash terms until the end of the “frozen until” tax year (currently 2030/31), so in today’s pounds they shrink with inflation until then, and are assumed to rise with inflation afterwards.</li>
+        <li><strong>Tax-free cash</strong>: 25% either of every withdrawal or of the pot as one lump sum at access age, capped by the {fmtGbp(TAX.lumpSumAllowance)} Lump Sum Allowance (treated like the thresholds). A lump sum is shown separately rather than as income.</li>
         <li>The State Pension is added from each person’s State Pension age. The full new State Pension for 2026/27 is £241.30 a week ({fmtGbp(FULL_STATE_PENSION)} a year); check your own forecast at <a href="https://www.gov.uk/check-state-pension" target="_blank" rel="noopener">gov.uk/check-state-pension</a>.</li>
-        <li>The model leaves out the 25% tax-free lump sum, the personal allowance and tax bands, annuities, charges, and year-to-year market swings beyond the single crash above.</li>
+        <li>The model leaves out Scottish income tax, other income (salary, rental, defined-benefit pensions), the Money Purchase Annual Allowance, annuities, charges, and year-to-year market swings beyond the single crash above.</li>
       </ul>
     </details>
     <p class="privacy">
@@ -454,6 +601,24 @@
     padding: .3rem .6rem; border-radius: 5px; cursor: pointer;
   }
   .seg button.active { background: rgba(255,255,255,.16); color: #fff; }
+  .switch {
+    display: inline-flex; align-items: center; gap: .45rem; cursor: pointer;
+    border: none; background: none; color: var(--nav-link); font: inherit; font-size: .8rem; font-weight: 600;
+  }
+  .switch[aria-checked='true'] { color: #fff; }
+  .switch-track {
+    position: relative; width: 30px; height: 17px; border-radius: 999px;
+    background: rgba(255,255,255,.18); transition: background .15s;
+  }
+  .switch-thumb {
+    position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%;
+    background: #fff; transition: transform .15s;
+  }
+  .switch[aria-checked='true'] .switch-track { background: var(--primary); }
+  .switch[aria-checked='true'] .switch-thumb { transform: translateX(13px); }
+  .simple-note { margin-top: 1rem; font-size: .8rem; color: var(--text-muted); }
+  .simple-note .btn-link { margin-left: .35rem; }
+
   .seg-light { background: var(--surface-2); border: 1px solid var(--border); }
   .seg-light button { color: var(--text-2); }
   .seg-light button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
@@ -507,6 +672,9 @@
 
   .check { display: flex; align-items: center; gap: .5rem; font-size: .85rem; color: var(--text-2); cursor: pointer; }
   .check input { width: 16px; height: 16px; accent-color: var(--primary); }
+
+  .subhead { display: flex; align-items: baseline; gap: .75rem; flex-wrap: wrap; margin: 1.25rem 0 .75rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+  .subhead h3 { font-size: .85rem; font-weight: 600; color: var(--text-2); }
 
   .crash-chips { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
   .crash-chip {

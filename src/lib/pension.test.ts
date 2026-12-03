@@ -3,12 +3,15 @@
 
 import { describe, expect, it } from 'vitest';
 import { projectHousehold, projectPerson, realRate, type Assumptions, type PersonInput } from './pension';
+import { DEFAULT_BANDS, incomeTax } from './tax';
 
 const A: Assumptions = {
   nominalGrowth: 0.05,
   inflation: 0.025,
   drawdown: 0.04,
-  tax: 0.2,
+  taxMode: 'flat',
+  flatTax: 0.2,
+  bands: DEFAULT_BANDS,
   accessAge: 57,
   endAge: 95,
   shockPct: 0,
@@ -23,6 +26,7 @@ const P: PersonInput = {
   retirementAge: 57,
   statePensionAnnual: 12_000,
   statePensionAge: 68,
+  taxFreeCash: 'none',
 };
 
 describe('realRate', () => {
@@ -100,5 +104,82 @@ describe('projectHousehold', () => {
     expect(hh.points[t].totalIncome).toBeCloseTo(pp.points[t].totalIncome + pq.points[t].totalIncome, 6);
     // Past P's end age only the partner remains.
     expect(hh.points[60].pot).toBeCloseTo(pq.points[60].pot, 6);
+  });
+});
+
+describe('tax bands and tax-free cash', () => {
+  // 2031: thresholds no longer frozen, so they're exactly today's figures in real terms.
+  const Y = 2031;
+  const bands: Assumptions = { ...A, taxMode: 'bands', nominalGrowth: 0.025 }; // 0% real growth
+  const retiree: PersonInput = {
+    ...P,
+    currentAge: 60,
+    startingPot: 1_000_000,
+    statePensionAnnual: 0,
+    taxFreeCash: 'none',
+  };
+  const first = (p: PersonInput, a = bands) => projectPerson(p, a, Y).points[0];
+
+  it('taxes drawdown through the bands', () => {
+    const pt = first(retiree); // 4% of £1m = £40k, all taxable
+    expect(pt.grossDrawdown).toBeCloseTo(40_000, 6);
+    expect(pt.tax).toBeCloseTo((40_000 - 12_570) * 0.2, 6);
+    expect(pt.drawdown).toBeCloseTo(40_000 - pt.tax, 6);
+  });
+
+  it('makes a quarter of each withdrawal tax-free with ufpls', () => {
+    const pt = first({ ...retiree, taxFreeCash: 'ufpls' });
+    expect(pt.tax).toBeCloseTo((30_000 - 12_570) * 0.2, 6);
+  });
+
+  it('stops ufpls tax-free cash once the Lump Sum Allowance is used', () => {
+    const big = projectPerson({ ...retiree, startingPot: 10_000_000, taxFreeCash: 'ufpls' }, bands, Y);
+    // ~£400k/yr withdrawals: ~£100k tax-free a year, so the £268,275 runs out in year 3.
+    const taxOn = (pt: { grossDrawdown: number }, taxFree: number) => incomeTax(pt.grossDrawdown - taxFree);
+    const [y0, y1, y2, y3] = big.points;
+    expect(y0.tax).toBeCloseTo(taxOn(y0, y0.grossDrawdown * 0.25), 6);
+    expect(y1.tax).toBeCloseTo(taxOn(y1, y1.grossDrawdown * 0.25), 6);
+    const leftover = 268_275 - (y0.grossDrawdown + y1.grossDrawdown) * 0.25;
+    expect(y2.tax).toBeCloseTo(taxOn(y2, leftover), 6);
+    expect(y3.tax).toBeCloseTo(taxOn(y3, 0), 6);
+  });
+
+  it('takes a capped lump sum at access with lump, then taxes all drawdown', () => {
+    const r = projectPerson({ ...retiree, taxFreeCash: 'lump' }, bands, Y);
+    expect(r.lumpSum).toBeCloseTo(250_000, 6);
+    const pt = r.points[0];
+    expect(pt.pot).toBe(1_000_000); // snapshot before the lump sum
+    expect(pt.grossDrawdown).toBeCloseTo(750_000 * 0.04, 6);
+    expect(pt.tax).toBeCloseTo((30_000 - 12_570) * 0.2, 6);
+    const huge = projectPerson({ ...retiree, startingPot: 2_000_000, taxFreeCash: 'lump' }, bands, Y);
+    expect(huge.lumpSum).toBeCloseTo(268_275, 6);
+  });
+
+  it('lets the State Pension use the personal allowance first', () => {
+    const pt = first({ ...retiree, startingPot: 500_000, currentAge: 68, statePensionAnnual: 12_548 });
+    expect(pt.statePension).toBeCloseTo(12_548, 6); // under the allowance: untaxed alone
+    // Only £22 of allowance is left for the £20k drawdown.
+    expect(pt.tax).toBeCloseTo((20_000 + 12_548 - 12_570) * 0.2, 6);
+    expect(pt.drawdown).toBeCloseTo(20_000 - pt.tax, 6);
+    expect(pt.totalIncome).toBeCloseTo(20_000 + 12_548 - pt.tax, 6);
+  });
+
+  it('totals lifetime tax across the plan', () => {
+    const r = projectPerson(retiree, bands, Y);
+    expect(r.lifetimeTax).toBeCloseTo(r.points.reduce((s, p) => s + p.tax, 0), 6);
+    expect(r.points[0].taxableIncome).toBeCloseTo(40_000, 6);
+    const hh = projectHousehold([retiree, retiree], bands, Y);
+    expect(hh.lifetimeTax).toBeCloseTo(2 * r.lifetimeTax, 6);
+    expect(hh.points[0].tax).toBeCloseTo(2 * r.points[0].tax, 6);
+  });
+
+  it('shrinks thresholds in real terms during the freeze', () => {
+    const frozen = projectPerson(retiree, bands, 2026).points;
+    const indexed = projectPerson(retiree, bands, 2031).points;
+    expect(frozen[0].tax).toBeCloseTo(indexed[0].tax, 6); // year 0 is today in both
+    // Four years into the freeze the allowance is worth 1.025^-4 of today's.
+    const allowance = 12_570 * 1.025 ** -4;
+    expect(frozen[4].tax).toBeCloseTo((frozen[4].grossDrawdown - allowance) * 0.2, 6);
+    expect(frozen[4].tax).toBeGreaterThan(indexed[4].tax);
   });
 });

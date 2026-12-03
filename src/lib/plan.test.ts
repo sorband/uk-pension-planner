@@ -32,6 +32,14 @@ describe('sanitizePlan', () => {
     expect(p.people[0]).toMatchObject({ name: 'Sam', age: 41, pot: 0, spAge: 68, statePension: false });
   });
 
+  it('keeps tax bands in order', () => {
+    const a = sanitizePlan({ assumptions: { personalAllowance: 20_000, higherFrom: 10_000, additionalFrom: 5_000 } }).assumptions;
+    expect(a.higherFrom).toBe(20_000);
+    expect(a.additionalFrom).toBe(20_000);
+    const d = sanitizePlan({}).assumptions;
+    expect([d.personalAllowance, d.higherFrom, d.additionalFrom, d.freezeUntil]).toEqual([12_570, 50_270, 125_140, 2030]);
+  });
+
   it('caps the number of people', () => {
     const p = sanitizePlan({ people: Array.from({ length: 10 }, () => ({})) });
     expect(p.people).toHaveLength(MAX_PEOPLE);

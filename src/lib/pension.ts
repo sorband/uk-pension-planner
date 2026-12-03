@@ -14,6 +14,23 @@
 //   2. Drawdown — from access age to end-of-plan age: each year we withdraw
 //      `drawdown` of the pot; the remainder keeps growing. If the person gets a
 //      State Pension, it adds a fixed real amount from their State Pension age.
+//
+// Tax is per person: either UK income tax bands (see tax.ts) on the State
+// Pension plus the taxable part of the withdrawal, or a flat rate on the
+// taxable part of the withdrawal. The 25% tax-free cash is taken either as a
+// slice of every withdrawal or as one lump sum at access age, capped by the
+// Lump Sum Allowance.
+
+import { TAX, incomeTax, thresholdFactor, type TaxBands } from './tax';
+
+/** How a person takes their 25% tax-free cash. */
+export type TaxFreeCash =
+  /** 25% of every withdrawal is tax-free (UFPLS-style) until the allowance is used. */
+  | 'ufpls'
+  /** 25% of the pot as one tax-free lump sum at access age; later withdrawals fully taxed. */
+  | 'lump'
+  /** No tax-free cash (e.g. already taken). */
+  | 'none';
 
 /** Assumptions shared by everyone in the plan. */
 export interface Assumptions {
@@ -23,11 +40,12 @@ export interface Assumptions {
   inflation: number;
   /** Annual drawdown as a fraction of the pot, e.g. 0.04 for 4%. */
   drawdown: number;
-  /**
-   * Flat tax rate on pension drawdown income, e.g. 0.2 for 20%. The pot still
-   * depletes by the gross withdrawal; reported income is net.
-   */
-  tax: number;
+  /** UK income tax bands, or a flat rate on the taxable part of each withdrawal. */
+  taxMode: 'bands' | 'flat';
+  /** Flat tax rate for `taxMode: 'flat'`, e.g. 0.2 for 20%. */
+  flatTax: number;
+  /** Income tax thresholds for `taxMode: 'bands'`. */
+  bands: TaxBands;
   /** Age at which the private pension can be accessed (UK: 57 from April 2028). */
   accessAge: number;
   /** Age the projection runs to. */
@@ -58,6 +76,7 @@ export interface PersonInput {
   statePensionAnnual: number;
   /** Age at which the State Pension starts. */
   statePensionAge: number;
+  taxFreeCash: TaxFreeCash;
 }
 
 /**
@@ -79,12 +98,26 @@ export interface ProjectionPoint {
   year: number;
   /** Pot value at the start of the year. */
   pot: number;
-  /** Annual drawdown income, net of tax (0 during accumulation). */
+  /** Annual drawdown income, net of the tax it adds (0 during accumulation). */
   drawdown: number;
-  /** Annual State Pension (0 before State Pension age, or if none). */
+  /** Annual State Pension, net of any tax on it alone (0 before State Pension age, or if none). */
   statePension: number;
-  /** drawdown + statePension. */
+  /** drawdown + statePension: what's received after tax. */
   totalIncome: number;
+  /** Gross withdrawal from the pot this year (excluding a lump sum). */
+  grossDrawdown: number;
+  /** Gross income before tax: grossDrawdown + gross State Pension. */
+  grossIncome: number;
+  /** Income tax for the year. */
+  tax: number;
+  /** Tax-free lump sum taken this year (only in the access year, for 'lump'). */
+  lumpSum: number;
+  /** Tax-free part of this year's withdrawal (ufpls). */
+  taxFree: number;
+  /** Income the tax was charged on: State Pension + taxable drawdown (bands), or taxable drawdown (flat). */
+  taxableIncome: number;
+  /** Real value of this year's thresholds relative to today (see thresholdFactor). */
+  factor: number;
 }
 
 export interface PersonProjection {
@@ -98,6 +131,14 @@ export interface PersonProjection {
   incomePreSP: number;
   /** Annual total income from State Pension age. */
   incomePostSP: number;
+  /** The points those two incomes come from, for tax breakdowns. */
+  pointPreSP?: ProjectionPoint;
+  pointPostSP?: ProjectionPoint;
+  /** Tax-free lump sum taken at access age (0 unless 'lump'). */
+  lumpSum: number;
+  /** Income tax over the whole plan, and the gross income it was charged against. */
+  lifetimeTax: number;
+  lifetimeGross: number;
   /** Pot remaining at the end of the plan — what's left to pass on. */
   potAtEnd: number;
 }
@@ -121,6 +162,9 @@ export function projectPerson(
   const points: ProjectionPoint[] = [];
 
   let pot = Math.max(0, p.startingPot);
+  // Share of the Lump Sum Allowance used so far. Tracked as a fraction because
+  // the allowance itself shrinks in real terms while thresholds are frozen.
+  let allowanceUsed = 0;
   const lastT = Math.max(0, a.endAge - p.currentAge);
 
   for (let t = 0; t <= lastT; t++) {
@@ -132,10 +176,41 @@ export function projectPerson(
       pot = Math.max(0, pot * (1 - a.shockPct));
     }
 
+    const year = thisYear + t;
+    const factor = thresholdFactor(year, thisYear, a.inflation, a.bands.freezeLastYear);
+    const allowanceNow = TAX.lumpSumAllowance * factor;
     const inDrawdown = age >= a.accessAge;
+    const potAtStart = pot;
+
+    // Lump-sum tax-free cash: once, in the first accessible year, before drawdown.
+    let lumpSum = 0;
+    if (inDrawdown && p.taxFreeCash === 'lump' && allowanceUsed === 0) {
+      lumpSum = Math.min(pot * TAX.taxFreeShare, allowanceNow);
+      allowanceUsed = allowanceNow > 0 ? lumpSum / allowanceNow : 1;
+      pot -= lumpSum;
+    }
+
     const grossDrawdown = inDrawdown ? pot * a.drawdown : 0;
-    const drawdown = grossDrawdown * (1 - a.tax); // net of tax — what's actually received
-    const statePension = age >= p.statePensionAge ? p.statePensionAnnual : 0;
+    // UFPLS-style: a quarter of each withdrawal is tax-free while allowance remains.
+    let taxFree = 0;
+    if (p.taxFreeCash === 'ufpls' && grossDrawdown > 0 && allowanceUsed < 1) {
+      taxFree = Math.min(grossDrawdown * TAX.taxFreeShare, (1 - allowanceUsed) * allowanceNow);
+      allowanceUsed += allowanceNow > 0 ? taxFree / allowanceNow : 1;
+    }
+    const taxableDrawdown = grossDrawdown - taxFree;
+    const grossSP = age >= p.statePensionAge ? p.statePensionAnnual : 0;
+
+    let tax: number;
+    let spTax: number;
+    if (a.taxMode === 'flat') {
+      tax = taxableDrawdown * a.flatTax;
+      spTax = 0;
+    } else {
+      tax = incomeTax(grossSP + taxableDrawdown, factor, a.bands);
+      spTax = incomeTax(grossSP, factor, a.bands); // what the State Pension would pay on its own
+    }
+    const statePension = grossSP - spTax;
+    const drawdown = grossDrawdown - (tax - spTax); // drawdown bears the extra tax it causes
     const contributing = age < p.retirementAge && p.monthlyContribution > 0;
     const stage: Stage = inDrawdown
       ? statePension > 0
@@ -149,11 +224,18 @@ export function projectPerson(
       stage,
       t,
       age,
-      year: thisYear + t,
-      pot,
+      year,
+      pot: potAtStart,
       drawdown,
       statePension,
       totalIncome: drawdown + statePension,
+      grossDrawdown,
+      grossIncome: grossDrawdown + grossSP,
+      tax,
+      lumpSum,
+      taxFree,
+      taxableIncome: a.taxMode === 'flat' ? taxableDrawdown : grossSP + taxableDrawdown,
+      factor,
     });
 
     if (!inDrawdown) {
@@ -180,6 +262,11 @@ export function projectPerson(
     potAtStatePension: atSP?.pot ?? pot,
     incomePreSP: atAccess?.drawdown ?? 0,
     incomePostSP: atSP?.totalIncome ?? 0,
+    pointPreSP: atAccess,
+    pointPostSP: atSP,
+    lumpSum: points.reduce((s, pt) => s + pt.lumpSum, 0),
+    lifetimeTax: points.reduce((s, pt) => s + pt.tax, 0),
+    lifetimeGross: points.reduce((s, pt) => s + pt.grossIncome, 0),
     potAtEnd: points[points.length - 1]?.pot ?? pot,
   };
 }
@@ -191,6 +278,8 @@ export interface HouseholdPoint {
   pot: number;
   /** Total annual income across everyone at this year. */
   totalIncome: number;
+  /** Total income tax across everyone at this year. */
+  tax: number;
 }
 
 export interface Household {
@@ -200,6 +289,14 @@ export interface Household {
   potAtStatePension: number;
   incomePreSP: number;
   incomePostSP: number;
+  /** Tax and gross income behind incomePreSP / incomePostSP, for effective rates. */
+  taxPreSP: number;
+  grossPreSP: number;
+  taxPostSP: number;
+  grossPostSP: number;
+  lumpSum: number;
+  lifetimeTax: number;
+  lifetimeGross: number;
   potAtEnd: number;
 }
 
@@ -220,14 +317,16 @@ export function projectHousehold(
   for (let t = 0; t <= horizon; t++) {
     let pot = 0;
     let totalIncome = 0;
+    let tax = 0;
     for (const p of perPerson) {
       const pt = p.points[t];
       if (pt) {
         pot += pt.pot;
         totalIncome += pt.totalIncome;
+        tax += pt.tax;
       }
     }
-    points.push({ t, year: thisYear + t, pot, totalIncome });
+    points.push({ t, year: thisYear + t, pot, totalIncome, tax });
   }
 
   const sum = (f: (p: PersonProjection) => number) => perPerson.reduce((s, p) => s + f(p), 0);
@@ -238,6 +337,14 @@ export function projectHousehold(
     potAtStatePension: sum((p) => p.potAtStatePension),
     incomePreSP: sum((p) => p.incomePreSP),
     incomePostSP: sum((p) => p.incomePostSP),
+    // Pre-SP income is drawdown only, so its tax/gross exclude any State Pension.
+    taxPreSP: sum((p) => (p.pointPreSP ? p.pointPreSP.grossDrawdown - p.pointPreSP.drawdown : 0)),
+    grossPreSP: sum((p) => p.pointPreSP?.grossDrawdown ?? 0),
+    taxPostSP: sum((p) => p.pointPostSP?.tax ?? 0),
+    grossPostSP: sum((p) => p.pointPostSP?.grossIncome ?? 0),
+    lumpSum: sum((p) => p.lumpSum),
+    lifetimeTax: sum((p) => p.lifetimeTax),
+    lifetimeGross: sum((p) => p.lifetimeGross),
     potAtEnd: sum((p) => p.potAtEnd),
   };
 }
