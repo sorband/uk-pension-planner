@@ -1,3 +1,6 @@
+// Copyright (C) 2026 sorband
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Pure, client-side pension projection maths.
 //
 // Everything is modelled in **real terms** (today's pounds): we convert the

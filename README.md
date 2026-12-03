@@ -64,4 +64,10 @@ After making it public, set **Settings → Pages → Source** to **GitHub Action
 
 ## Licence
 
-[MIT](LICENSE)
+Copyright (C) 2026 sorband. Licensed under the
+[GNU Affero General Public License v3.0 or later](LICENSE).
+
+In short: you can use, study, modify and share it, but if you distribute a
+modified version, or host one for others to use over a network, you must
+release your source under the same licence, keep the copyright and licence
+notices (including the page footer), and mark what you changed.

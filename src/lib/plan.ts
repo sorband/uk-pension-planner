@@ -1,3 +1,6 @@
+// Copyright (C) 2026 sorband
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // The plan as the UI edits it (percentages, whole years, pounds), plus the
 // plumbing around it: defaults, validation, conversion to model inputs, the
 // share-link encoding and localStorage persistence.

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 sorband
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 const gbp = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP', maximumFractionDigits: 0 });
 
 /** Whole pounds, e.g. "£12,548". */

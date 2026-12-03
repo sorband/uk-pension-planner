@@ -1,3 +1,6 @@
+// Copyright (C) 2026 sorband
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 export type ThemePref = 'light' | 'dark' | 'system';
 
 const KEY = 'uk-pension-planner.theme';

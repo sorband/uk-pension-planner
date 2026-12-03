@@ -1,3 +1,6 @@
+// Copyright (C) 2026 sorband
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 /**
  * Copy text, falling back to execCommand where the async Clipboard API is
  * missing (it only exists in secure contexts, so not over plain-HTTP LAN).

@@ -1,3 +1,4 @@
+<!-- Copyright (C) 2026 sorband · SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import ProjectionChart from './lib/ProjectionChart.svelte';
@@ -403,6 +404,13 @@
   <footer class="footer">
     <span>For illustration only — not financial advice.</span>
     <button type="button" class="btn-link" onclick={resetPlan}>Reset to example</button>
+    <!-- Appropriate Legal Notices (AGPL-3.0 §5d) and source offer (§13). -->
+    <span class="legal">
+      © 2026 sorband ·
+      <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener">AGPL-3.0</a> ·
+      provided with no warranty ·
+      <a href="https://github.com/sorband/uk-pension-planner" target="_blank" rel="noopener">Source</a>
+    </span>
   </footer>
 </main>
 
@@ -486,7 +494,10 @@
   .about a { color: var(--primary); }
   .privacy { margin-top: 1rem; font-size: .8rem; color: var(--text-muted); line-height: 1.5; }
 
-  .footer { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-size: .78rem; color: var(--text-muted); }
+  .footer { display: flex; justify-content: space-between; gap: .5rem 1rem; flex-wrap: wrap; font-size: .78rem; color: var(--text-muted); }
+  .legal { flex-basis: 100%; }
+  .legal a { color: inherit; }
+  .legal a:hover { color: var(--primary); }
 
   .toast {
     position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%);
