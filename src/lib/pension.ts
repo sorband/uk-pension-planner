@@ -55,7 +55,7 @@ export interface Assumptions {
   flatTax: number;
   /** Income tax thresholds for `taxMode: 'bands'`. */
   bands: TaxBands;
-  /** Age at which the private pension can be accessed (UK: 57 from April 2028). */
+  /** Age at which the private pension can be accessed (UK: 57 from April 2028); a person's own `accessAge` wins. */
   accessAge: number;
   /** Age the projection runs to. */
   endAge: number;
@@ -86,6 +86,8 @@ export interface PersonInput {
   /** Age at which the State Pension starts. */
   statePensionAge: number;
   taxFreeCash: TaxFreeCash;
+  /** This person's private pension access age, overriding `Assumptions.accessAge`. */
+  accessAge?: number;
   /**
    * Target take-home income per year in today's £ (drawdown + State Pension,
    * after tax), for 'target' mode. A function of years-from-now `t` lets the
@@ -185,6 +187,7 @@ export function projectPerson(
   a: Assumptions,
   thisYear = new Date().getFullYear(),
 ): PersonProjection {
+  const accessAge = p.accessAge ?? a.accessAge;
   const real = realRate(a.nominalGrowth, a.inflation);
   const monthlyReal = Math.pow(1 + real, 1 / 12) - 1;
   const points: ProjectionPoint[] = [];
@@ -207,7 +210,7 @@ export function projectPerson(
     const year = thisYear + t;
     const factor = thresholdFactor(year, thisYear, a.inflation, a.bands.freezeLastYear);
     const allowanceNow = TAX.lumpSumAllowance * factor;
-    const inDrawdown = age >= a.accessAge;
+    const inDrawdown = age >= accessAge;
     const potAtStart = pot;
 
     // Lump-sum tax-free cash: once, in the first accessible year, before drawdown.
@@ -292,7 +295,7 @@ export function projectPerson(
     }
   }
 
-  const atAccess = points.find((pt) => pt.age >= a.accessAge);
+  const atAccess = points.find((pt) => pt.age >= accessAge);
   const atSP = points.find((pt) => pt.age >= p.statePensionAge);
 
   return {
@@ -303,7 +306,7 @@ export function projectPerson(
     incomePreSP: atAccess?.drawdown ?? 0,
     incomePostSP: atSP?.totalIncome ?? 0,
     incomePreSPEnd:
-      points.find((pt) => pt.age === p.statePensionAge - 1 && pt.age >= a.accessAge)?.drawdown ??
+      points.find((pt) => pt.age === p.statePensionAge - 1 && pt.age >= accessAge)?.drawdown ??
       atAccess?.drawdown ??
       0,
     incomeAtEnd: points[points.length - 1]?.totalIncome ?? 0,
@@ -332,6 +335,9 @@ export interface HouseholdPoint {
 export interface Household {
   perPerson: PersonProjection[];
   points: HouseholdPoint[];
+  /** First year (index into `points`) anyone draws from their pot, and anyone gets a State Pension. */
+  tAccess: number | null;
+  tSP: number | null;
   potAtAccess: number;
   potAtStatePension: number;
   incomePreSP: number;
@@ -351,9 +357,11 @@ export interface Household {
 }
 
 /**
- * Project everyone and aggregate into a household view. Milestone figures are
- * summed at each person's own milestone ages; the calendar timeline aligns by
- * years-from-now `t`.
+ * Project everyone and aggregate into a household view, aligned by
+ * years-from-now `t`. Pot milestones are summed at each person's own milestone
+ * age; income figures come from household calendar years (first drawdown year,
+ * the year before the first State Pension, the first State Pension year, and
+ * the last year everyone is still in the plan).
  */
 export function projectHousehold(
   people: PersonInput[],
@@ -380,21 +388,39 @@ export function projectHousehold(
   }
 
   const sum = (f: (p: PersonProjection) => number) => perPerson.reduce((s, p) => s + f(p), 0);
+
+  // Household income figures are read off the calendar, not summed at each
+  // person's own milestone: in target mode one person's drawdown depends on
+  // who else can draw that year, so adding up different years double-counts.
+  const firstT = (pred: (pt: ProjectionPoint) => boolean) => {
+    const ts = perPerson.map((pp) => pp.points.find(pred)?.t).filter((t): t is number => t !== undefined);
+    return ts.length ? Math.min(...ts) : null;
+  };
+  const tAccess = firstT((pt) => pt.stage === 'drawdown' || pt.stage === 'drawdownSP');
+  const tSP = firstT((pt) => pt.statePension > 0);
+  // The last year everyone is still in the plan (people reach the end age in different years).
+  const tEnd = Math.max(0, Math.min(...perPerson.map((pp) => pp.points.length - 1)));
+  const at = (t: number | null, f: (pt: ProjectionPoint) => number) =>
+    t === null ? 0 : perPerson.reduce((s, pp) => s + (pp.points[t] ? f(pp.points[t]) : 0), 0);
+  const preEnd = tSP !== null && tAccess !== null && tSP - 1 > tAccess ? tSP - 1 : tAccess;
+
   return {
     perPerson,
     points,
+    tAccess,
+    tSP,
     potAtAccess: sum((p) => p.potAtAccess),
     potAtStatePension: sum((p) => p.potAtStatePension),
-    incomePreSP: sum((p) => p.incomePreSP),
-    incomePostSP: sum((p) => p.incomePostSP),
-    incomePreSPEnd: sum((p) => p.incomePreSPEnd),
-    incomeAtEnd: sum((p) => p.incomeAtEnd),
-    drawdownAtEnd: sum((p) => p.drawdownAtEnd),
-    // Pre-SP income is drawdown only, so its tax/gross exclude any State Pension.
-    taxPreSP: sum((p) => (p.pointPreSP ? p.pointPreSP.grossDrawdown - p.pointPreSP.drawdown : 0)),
-    grossPreSP: sum((p) => p.pointPreSP?.grossDrawdown ?? 0),
-    taxPostSP: sum((p) => p.pointPostSP?.tax ?? 0),
-    grossPostSP: sum((p) => p.pointPostSP?.grossIncome ?? 0),
+    incomePreSP: at(tAccess, (pt) => pt.totalIncome),
+    incomePostSP: at(tSP, (pt) => pt.totalIncome),
+    incomePreSPEnd: at(preEnd, (pt) => pt.totalIncome),
+    incomeAtEnd: at(tEnd, (pt) => pt.totalIncome),
+    drawdownAtEnd: at(tEnd, (pt) => pt.drawdown),
+    // Tax behind the first drawdown year's income: the extra tax drawdown causes.
+    taxPreSP: at(tAccess, (pt) => pt.grossDrawdown - pt.drawdown),
+    grossPreSP: at(tAccess, (pt) => pt.grossDrawdown),
+    taxPostSP: at(tSP, (pt) => pt.tax),
+    grossPostSP: at(tSP, (pt) => pt.grossIncome),
     lumpSum: sum((p) => p.lumpSum),
     lifetimeTax: sum((p) => p.lifetimeTax),
     lifetimeGross: sum((p) => p.lifetimeGross),
