@@ -269,3 +269,29 @@ describe('target income drawdown', () => {
     expect(projectPerson(base, percent, Y).potEmptyAge).toBeNull();
   });
 });
+
+describe('household income by calendar year', () => {
+  // Bob 43 and Alice 40 share a £60k take-home target: Bob alone covers it for
+  // the three years before Alice can draw, then they split it. Summing each
+  // person at their own first drawdown year used to report £60k + £30k.
+  const a: Assumptions = { ...A, taxMode: 'bands', drawdownMode: 'target' };
+  const base = { ...P, startingPot: 800_000, retirementAge: 57, statePensionAnnual: 12_548, statePensionAge: 68, taxFreeCash: 'ufpls' as const };
+  const bob: PersonInput = { ...base, name: 'Bob', currentAge: 43, targetNet: (t) => (t < 17 ? 60_000 : 30_000) };
+  const alice: PersonInput = { ...base, name: 'Alice', currentAge: 40, targetNet: () => 30_000 };
+
+  it('reports the household take-home of real years, not a sum across years', () => {
+    const hh = projectHousehold([bob, alice], a, 2026);
+    expect(hh.tAccess).toBe(14); // Bob turns 57 in 2040
+    expect(hh.incomePreSP).toBeCloseTo(60_000, 0);
+    expect(hh.incomePreSPEnd).toBeCloseTo(60_000, 0); // year before the first State Pension
+    expect(hh.points[17].totalIncome).toBeCloseTo(60_000, 0);
+  });
+
+  it('reads State Pension and end figures from household years too', () => {
+    const hh = projectHousehold([bob, alice], a, 2026);
+    expect(hh.tSP).toBe(25); // Bob turns 68 in 2051
+    expect(hh.incomePostSP).toBeCloseTo(hh.points[25].totalIncome, 6);
+    // The end is the last year both are still in the plan (Bob reaches 95 first).
+    expect(hh.incomeAtEnd).toBeCloseTo(hh.points[95 - 43].totalIncome, 6);
+  });
+});
