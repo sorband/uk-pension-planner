@@ -20,8 +20,12 @@
 // taxable part of the withdrawal. The 25% tax-free cash is taken either as a
 // slice of every withdrawal or as one lump sum at access age, capped by the
 // Lump Sum Allowance.
+//
+// Withdrawals are either a fixed % of the pot each year ('percent'), or just
+// enough that the person's take-home income (drawdown + State Pension, after
+// tax) reaches a target ('target'), until the pot is empty.
 
-import { TAX, incomeTax, thresholdFactor, type TaxBands } from './tax';
+import { TAX, grossForNet, incomeTax, thresholdFactor, type TaxBands } from './tax';
 
 /** How a person takes their 25% tax-free cash. */
 export type TaxFreeCash =
@@ -38,8 +42,13 @@ export interface Assumptions {
   nominalGrowth: number;
   /** Annual inflation, e.g. 0.025 for 2.5%. */
   inflation: number;
-  /** Annual drawdown as a fraction of the pot, e.g. 0.04 for 4%. */
+  /** Annual drawdown as a fraction of the pot, e.g. 0.04 for 4% ('percent' mode). */
   drawdown: number;
+  /**
+   * 'percent' (default): withdraw `drawdown` of the pot each year.
+   * 'target': withdraw just enough to reach each person's `targetNet`.
+   */
+  drawdownMode?: 'percent' | 'target';
   /** UK income tax bands, or a flat rate on the taxable part of each withdrawal. */
   taxMode: 'bands' | 'flat';
   /** Flat tax rate for `taxMode: 'flat'`, e.g. 0.2 for 20%. */
@@ -77,6 +86,12 @@ export interface PersonInput {
   /** Age at which the State Pension starts. */
   statePensionAge: number;
   taxFreeCash: TaxFreeCash;
+  /**
+   * Target take-home income per year in today's £ (drawdown + State Pension,
+   * after tax), for 'target' mode. A function of years-from-now `t` lets the
+   * target change over time. Missing means 0.
+   */
+  targetNet?: number | ((t: number) => number);
 }
 
 /**
@@ -118,6 +133,8 @@ export interface ProjectionPoint {
   taxableIncome: number;
   /** Real value of this year's thresholds relative to today (see thresholdFactor). */
   factor: number;
+  /** Target mode: take-home income the target asked for but the pot couldn't provide. */
+  shortfall: number;
 }
 
 export interface PersonProjection {
@@ -145,6 +162,8 @@ export interface PersonProjection {
   pointPostSP?: ProjectionPoint;
   /** Tax-free lump sum taken at access age (0 unless 'lump'). */
   lumpSum: number;
+  /** Target mode: first age at which the pot can no longer meet the target, or null. */
+  potEmptyAge: number | null;
   /** Income tax over the whole plan, and the gross income it was charged against. */
   lifetimeTax: number;
   lifetimeGross: number;
@@ -199,26 +218,37 @@ export function projectPerson(
       pot -= lumpSum;
     }
 
-    const grossDrawdown = inDrawdown ? pot * a.drawdown : 0;
-    // UFPLS-style: a quarter of each withdrawal is tax-free while allowance remains.
-    let taxFree = 0;
-    if (p.taxFreeCash === 'ufpls' && grossDrawdown > 0 && allowanceUsed < 1) {
-      taxFree = Math.min(grossDrawdown * TAX.taxFreeShare, (1 - allowanceUsed) * allowanceNow);
-      allowanceUsed += allowanceNow > 0 ? taxFree / allowanceNow : 1;
-    }
-    const taxableDrawdown = grossDrawdown - taxFree;
     const grossSP = age >= p.statePensionAge ? p.statePensionAnnual : 0;
-
-    let tax: number;
-    let spTax: number;
-    if (a.taxMode === 'flat') {
-      tax = taxableDrawdown * a.flatTax;
-      spTax = 0;
-    } else {
-      tax = incomeTax(grossSP + taxableDrawdown, factor, a.bands);
-      spTax = incomeTax(grossSP, factor, a.bands); // what the State Pension would pay on its own
-    }
+    const spTax = a.taxMode === 'flat' ? 0 : incomeTax(grossSP, factor, a.bands); // the State Pension on its own
     const statePension = grossSP - spTax;
+
+    // Tax on a gross withdrawal `g` this year. UFPLS-style tax-free cash is a
+    // quarter of each withdrawal while the Lump Sum Allowance lasts.
+    const taxFreeLeft = p.taxFreeCash === 'ufpls' ? Math.max(0, (1 - allowanceUsed) * allowanceNow) : 0;
+    const taxOn = (g: number) => {
+      const taxFree = Math.min(g * TAX.taxFreeShare, taxFreeLeft);
+      const taxable = g - taxFree;
+      const tax = a.taxMode === 'flat' ? taxable * a.flatTax : incomeTax(grossSP + taxable, factor, a.bands);
+      return { taxFree, taxable, tax };
+    };
+    /** Take-home from withdrawing `g`: it bears the extra tax it causes. */
+    const netOf = (g: number) => g - (taxOn(g).tax - spTax);
+
+    let grossDrawdown = 0;
+    let shortfall = 0;
+    if (inDrawdown) {
+      if (a.drawdownMode === 'target') {
+        const target = typeof p.targetNet === 'function' ? p.targetNet(t) : (p.targetNet ?? 0);
+        const need = Math.max(0, target - statePension);
+        grossDrawdown = grossForNet(need, netOf, pot);
+        shortfall = Math.max(0, need - netOf(grossDrawdown));
+        if (shortfall < 0.01) shortfall = 0;
+      } else {
+        grossDrawdown = pot * a.drawdown;
+      }
+    }
+    const { taxFree, taxable: taxableDrawdown, tax } = taxOn(grossDrawdown);
+    if (taxFree > 0) allowanceUsed += allowanceNow > 0 ? taxFree / allowanceNow : 1;
     const drawdown = grossDrawdown - (tax - spTax); // drawdown bears the extra tax it causes
     const contributing = age < p.retirementAge && p.monthlyContribution > 0;
     const stage: Stage = inDrawdown
@@ -245,6 +275,7 @@ export function projectPerson(
       taxFree,
       taxableIncome: a.taxMode === 'flat' ? taxableDrawdown : grossSP + taxableDrawdown,
       factor,
+      shortfall,
     });
 
     if (!inDrawdown) {
@@ -278,6 +309,7 @@ export function projectPerson(
     incomeAtEnd: points[points.length - 1]?.totalIncome ?? 0,
     drawdownAtEnd: points[points.length - 1]?.drawdown ?? 0,
     pointPreSP: atAccess,
+    potEmptyAge: points.find((pt) => pt.shortfall > 0)?.age ?? null,
     pointPostSP: atSP,
     lumpSum: points.reduce((s, pt) => s + pt.lumpSum, 0),
     lifetimeTax: points.reduce((s, pt) => s + pt.tax, 0),
